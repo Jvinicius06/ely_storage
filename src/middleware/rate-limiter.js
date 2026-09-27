@@ -22,6 +22,13 @@ setInterval(() => {
  * Middleware de rate limiting
  */
 export function rateLimiter(request, reply, done) {
+  // Usuário logado não tem limite: o painel carrega dezenas de miniaturas por página
+  // e o cookie de sessão já vai junto nas requisições de <img>/<video> (mesma origem)
+  if (request.session?.userId) {
+    done();
+    return;
+  }
+
   // Continuação de vídeo (Range que não começa em 0) não conta: o player faz
   // dezenas de requests 206 ao buscar/avançar, principalmente em MP4 mal intercalado
   const range = request.headers.range;
