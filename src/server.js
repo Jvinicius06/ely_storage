@@ -700,8 +700,29 @@ fastify.post('/api/upload/complete', {
 fastify.post('/api/upload', {
   preHandler: [uploadAuth]
 }, async (request, reply) => {
+  let uploadPath = null;
+  let savedToDatabase = false;
+
   try {
-    const data = await request.file();
+    // Percorrer todas as partes: tags e description podem vir antes ou depois do
+    // arquivo, então só estão garantidas quando o multipart termina de ser lido
+    const fields = {};
+    let data = null;
+    let prepared = null;
+
+    for await (const part of request.parts()) {
+      if (part.type !== 'file') {
+        fields[part.fieldname] = part.value;
+        continue;
+      }
+
+      data = part;
+      prepared = prepareStoredFile(part.filename, part.mimetype);
+      uploadPath = join(__dirname, '..', 'config', 'uploads', prepared.storedName);
+
+      // Salvar arquivo diretamente, sem transformações
+      await pipeline(part.file, createWriteStream(uploadPath));
+    }
 
     if (!data) {
       return reply.code(400).send({
@@ -712,26 +733,15 @@ fastify.post('/api/upload', {
 
     const originalName = data.filename;
     const mimeType = data.mimetype;
-    const { storedName, fileType, optimizeVideo } = prepareStoredFile(originalName, mimeType);
-    const uploadPath = join(__dirname, '..', 'config', 'uploads', storedName);
-
-    // Extrair tags e description dos fields
-    const tags = data.fields?.tags?.value || '';
-    const description = data.fields?.description?.value || '';
+    const { storedName, fileType, optimizeVideo } = prepared;
+    const tags = fields.tags || '';
+    const description = fields.description || '';
 
     // Pegar ID do usuário logado (se houver)
     const uploadedBy = request.session.userId || null;
 
     // Log para debug
     fastify.log.info(`Recebendo arquivo: ${originalName}, MIME: ${mimeType}, Encoding: ${data.encoding}, Usuario: ${uploadedBy}`);
-
-    // Salvar arquivo diretamente, sem transformações
-    const writeStream = createWriteStream(uploadPath, {
-      flags: 'w',
-      encoding: 'binary'
-    });
-
-    await pipeline(data.file, writeStream);
 
     // Obter tamanho do arquivo
     const stats = await fs.stat(uploadPath);
@@ -752,6 +762,7 @@ fastify.post('/api/upload', {
       description,
       uploadedBy
     });
+    savedToDatabase = true;
 
     // Reempacotar para streaming em background (não segura a resposta)
     if (optimizeVideo) enqueueVideo(storedName);
@@ -781,6 +792,12 @@ fastify.post('/api/upload', {
     });
   } catch (error) {
     fastify.log.error(error);
+
+    // Não deixar arquivo órfão no disco se o upload falhou no meio
+    if (uploadPath && !savedToDatabase) {
+      await fs.unlink(uploadPath).catch(() => {});
+    }
+
     return reply.code(500).send({
       error: 'Internal Server Error',
       message: 'Erro ao fazer upload do arquivo.',
