@@ -307,9 +307,10 @@ function uploadSingleFile(file, tags, description, fileIndex, totalCount) {
     }
     return new Promise((resolve, reject) => {
         const formData = new FormData();
-        formData.append('file', file);
+        // Tags e description devem ir antes do arquivo no multipart
         if (tags) formData.append('tags', tags);
         if (description) formData.append('description', description);
+        formData.append('file', file);
 
         const xhr = new XMLHttpRequest();
 
